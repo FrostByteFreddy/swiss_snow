@@ -1,25 +1,13 @@
 {
-    "short_name": "Swiss Snow",
-    "name": "Swiss Snow - Atmospheric Data Hub",
-    "icons": [
-        {
-            "src": "favicon.png",
-            "sizes": "512x512",
-            "type": "image/png"
-        },
-        {
-            "src": "logo192.png",
-            "type": "image/png",
-            "sizes": "192x192"
-        },
-        {
-            "src": "logo512.png",
-            "type": "image/png",
-            "sizes": "512x512"
-        }
-    ],
-    "start_url": ".",
-    "display": "standalone",
-    "theme_color": "#0ea5e9",
-    "background_color": "#020617"
+  "short_name": "Swiss Snow",
+  "name": "Swiss Snow",
+  "description": "Will it snow at your altitude? The next 24 hours for any place in Switzerland.",
+  "icons": [
+    { "src": "/icon-192.png", "type": "image/png", "sizes": "192x192" },
+    { "src": "/icon-512.png", "type": "image/png", "sizes": "512x512", "purpose": "any maskable" }
+  ],
+  "start_url": "/",
+  "display": "standalone",
+  "theme_color": "#0d1b3d",
+  "background_color": "#050b1c"
 }

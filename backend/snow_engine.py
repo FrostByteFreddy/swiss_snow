@@ -169,97 +169,69 @@ class SnowPredictor:
                     
         return {"positive": round(pos_area, 1), "negative": round(neg_area, 1)}
 
+    # Melting energy, as metres of air times degrees above zero. Below the first value flakes
+    # reach the ground as snow; above the second they have melted completely.
+    SNOW_MAX_MELTING = 100
+    MIX_MAX_MELTING = 300
+
     @staticmethod
-    def determine_precip_type(
-        temp_surface: float, 
-        rh_surface: float, 
-        freezing_level: float, 
-        elevation: float,
-        temp_850hpa: float,
-        pressure: float = 1013.25,
-        profile: list = None
-    ) -> dict:
+    def with_wet_bulb(profile: list) -> list:
         """
-        Determines the type of precipitation risk based on meteorological parameters.
-        Uses Bourgouin method if vertical profile is available.
-        
-        Note: The area thresholds used here (positive/negative energy) are calculated 
-        in [m·°C] as a proxy for the original Bourgouin [J/kg]. This is a standard 
-        simplification that assumes constant specific heat and density for the relevant 
-        atmospheric layers.
+        The profile with wet-bulb instead of air temperature. A falling flake cools itself by
+        evaporation, so this is the temperature it feels: in dry air snow survives well above 0 °C.
         """
-        wet_bulb = SnowPredictor.calculate_wet_bulb(temp_surface, rh_surface, pressure)
-        
-        # Default results
-        result = {
-            "type": "Rain",
-            "risk_level": "None",
-            "icon": "💧",
-            "wet_bulb": wet_bulb,
-            "areas": {"pos": 0, "neg": 0}
-        }
+        return [{"z": p["z"], "temp": SnowPredictor.calculate_wet_bulb(p["temp"], p["rh"], p["pressure"])} for p in profile]
 
-        # Bourgouin Analysis if profile available
-        if profile:
-            # FILTER PROFILE: Only consider layers ABOVE the user's elevation.
-            # Precip falling at the user's location is only affected by the air above.
-            # 1. Filter points above elevation
-            # 2. Add the user's current conditions as the "Surface" point
-            relevant_profile = [p for p in profile if p['z'] > elevation]
-            
-            # Insert User Surface Point
-            relevant_profile.insert(0, {"z": elevation, "temp": temp_surface})
-            
-            areas = SnowPredictor.calculate_bourgouin_areas(relevant_profile)
-            result["areas"] = {"pos": areas['positive'], "neg": areas['negative']}
-            
-            pos = areas['positive']
-            neg = areas['negative']
-            
-            # Thresholds in m*degC (approximate)
-            # pos < 50: Snow (not enough energy to melt)
-            # pos > 300: Rain (likely complete melting)
-            
-            if pos < 100:
-                result["type"] = "Snow"
-                result["icon"] = "❄️"
-                if temp_surface > 0:
-                    result["type"] = "Wet Snow"
-                    result["icon"] = "🌨️"
-            else:
-                # Melting has occurred. Will it refreeze?
-                # neg > 400 or neg > 0.5 * pos: Ice Pellets (refrozen)
-                if neg > 400 or (neg > 150 and neg > 0.3 * pos):
-                    result["type"] = "Ice Pellets"
-                    result["icon"] = "🧊"
-                elif temp_surface < 0:
-                    result["type"] = "Freezing Rain"
-                    result["icon"] = "⚠️"
-                elif pos < 300:
-                    result["type"] = "Mix"
-                    result["icon"] = "🌨️"
-                else:
-                    result["type"] = "Rain"
-                    result["icon"] = "💧"
-            
-            return result
+    @staticmethod
+    def interpolate(profile: list, z: float, key: str = "temp") -> float:
+        """A value of the profile at height z; beyond its ends the last value, for temperature with 6.5 °C per km."""
+        lapse = -0.0065 if key == "temp" else 0
+        if z <= profile[0]["z"]:
+            return profile[0][key] + (z - profile[0]["z"]) * lapse
+        if z >= profile[-1]["z"]:
+            return profile[-1][key] + (z - profile[-1]["z"]) * lapse
+        for low, high in zip(profile, profile[1:]):
+            if low["z"] <= z <= high["z"]:
+                return low[key] + (z - low["z"]) / (high["z"] - low["z"]) * (high[key] - low[key])
 
-        # Fallback to simple logic if no profile
-        is_inversion = elevation < 1000 and temp_surface < 0 and temp_850hpa > 0
-        if is_inversion:
-             result["type"] = "Freezing Rain"
-             result["icon"] = "⚠️"
-             result["risk_level"] = "High"
-             return result
+    @staticmethod
+    def calculate_snow_line(wet_bulb_profile: list) -> int:
+        """
+        The height down to which it snows: from the top downwards, where the air has collected
+        enough melting energy to turn snow into sleet. Same rule as in determine_precip_type, so the
+        line and the type of precipitation always agree. The lowest point if it snows all the way.
+        """
+        step = 10
+        melting = 0.0
+        z = wet_bulb_profile[-1]["z"]
+        # A profile that is still warm at its top: the snow line is up there.
+        melting += max(0.0, wet_bulb_profile[-1]["temp"]) ** 2 / (2 * 0.0065)
+        while z > wet_bulb_profile[0]["z"]:
+            if melting >= SnowPredictor.SNOW_MAX_MELTING:
+                return round(z)
+            melting += max(0.0, SnowPredictor.interpolate(wet_bulb_profile, z - step / 2)) * step
+            z -= step
+        return round(wet_bulb_profile[0]["z"])
 
-        if wet_bulb < 0.5:
-            result["type"] = "Snow"
-            result["icon"] = "❄️"
-            if temp_surface > 0:
-                 result["type"] = "Wet Snow"
-                 result["icon"] = "🌨️"
-        elif elevation > (freezing_level - 300):
-             result["type"] = "Snow/Mix"
-             result["icon"] = "🌨️"
-             
-        return result
+    @staticmethod
+    def determine_precip_type(temp: float, elevation: float, wet_bulb_profile: list) -> dict:
+        """
+        What falls at this elevation, from the air above it (Bourgouin's method with wet-bulb
+        temperatures): how much warm air a flake passes, and whether it freezes again below.
+        """
+        above = [{"z": elevation, "temp": SnowPredictor.interpolate(wet_bulb_profile, elevation)}]
+        above += [p for p in wet_bulb_profile if p["z"] > elevation]
+        areas = SnowPredictor.calculate_bourgouin_areas(above)
+        melting, refreezing = areas["positive"], areas["negative"]
+
+        if melting < SnowPredictor.SNOW_MAX_MELTING:
+            kind = "Wet Snow" if temp > 0 else "Snow"
+        elif refreezing > 400 or (refreezing > 150 and refreezing > 0.3 * melting):
+            kind = "Ice Pellets"
+        elif temp < 0:
+            kind = "Freezing Rain"
+        elif melting < SnowPredictor.MIX_MAX_MELTING:
+            kind = "Mix"
+        else:
+            kind = "Rain"
+        return {"type": kind, "areas": {"pos": melting, "neg": refreezing}}

@@ -1,4 +1,4 @@
 User-agent: *
 Allow: /
 
-Sitemap: https://swiss-snow.ch/sitemap.xml
+Sitemap: https://snow.burn.codes/sitemap.xml

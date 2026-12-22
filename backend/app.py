@@ -1,243 +1,161 @@
-from flask import Flask, request, jsonify
-from flask_cors import CORS
-from geo import get_location_data
-from weather import get_weather_forecast
-from snow_engine import SnowPredictor
+import math
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from flask import Flask, jsonify, request
+from flask_cors import CORS
+
+from geo import get_elevation, get_location_data, suggest_places
+from snow_engine import SnowPredictor
+from weather import PRESSURE_LEVELS, get_weather_forecast
+
 app = Flask(__name__)
-CORS(app, resources={r"/api/*": {"origins": "*"}}) 
+CORS(app, resources={r"/api/*": {"origins": "*"}})
 
-@app.route("/api/predict", methods=["POST"])
+ZURICH = ZoneInfo("Europe/Zurich")
+HOURS = 25  # now and the 24 hours after it
+ICONS = {"Snow": "❄️", "Wet Snow": "🌨️", "Mix": "🌨️", "Ice Pellets": "🧊", "Freezing Rain": "⚠️", "Rain": "💧"}
+
+
+def parse_elevation(value):
+    """The altitude someone typed, or None if there is none. Raises ValueError if it makes no sense."""
+    if value is None or str(value).strip() in ("", "null"):
+        return None
+    elevation = float(value)
+    if not math.isfinite(elevation) or not 0 <= elevation <= 4900:
+        raise ValueError
+    return elevation
+
+
+def build_profile(hourly, i, ground):
+    """
+    The air above a place at one hour, from bottom to top: the values at the ground, and the pressure
+    levels above (and, for altitudes below this place, underneath) it.
+    """
+    surface_pressure = hourly["surface_pressure"][i]
+    surface = {"z": ground, "temp": hourly["temperature_2m"][i], "rh": hourly["relative_humidity_2m"][i],
+               "pressure": surface_pressure if surface_pressure is not None else 1013.25 * math.exp(-ground / 8000), "type": "SFC"}
+    if surface["temp"] is None or surface["rh"] is None:
+        return None
+
+    points = [surface]
+    for level in PRESSURE_LEVELS:
+        z = hourly[f"geopotential_height_{level}hPa"][i]
+        temp = hourly[f"temperature_{level}hPa"][i]
+        rh = hourly[f"relative_humidity_{level}hPa"][i]
+        # A level right at the ground repeats the ground's own values.
+        if z is None or temp is None or rh is None or abs(z - ground) < 20:
+            continue
+        points.append({"z": z, "temp": temp, "rh": rh, "pressure": level, "type": f"{level}hPa"})
+    return sorted(points, key=lambda p: p["z"])
+
+
+def build_hour(hourly, i, ground, elevation, today):
+    profile = build_profile(hourly, i, ground)
+    if not profile or len(profile) < 2:
+        return None
+
+    time = datetime.fromisoformat(hourly["time"][i])
+    temp = SnowPredictor.interpolate(profile, elevation)
+    humidity = min(100, max(0, SnowPredictor.interpolate(profile, elevation, "rh")))
+    pressure = SnowPredictor.interpolate(profile, elevation, "pressure")
+    wet_bulb = SnowPredictor.calculate_wet_bulb(temp, humidity, pressure)
+
+    freezing_level = max(0, SnowPredictor.calculate_freezing_level(profile, elevation))
+    wet_bulb_profile = SnowPredictor.with_wet_bulb(profile)
+    snow_line = SnowPredictor.calculate_snow_line(wet_bulb_profile)
+    falling = SnowPredictor.determine_precip_type(temp, elevation, wet_bulb_profile)
+
+    precip = max(0, hourly["precipitation"][i] or 0)
+    clouds = hourly["cloud_cover"][i] or 0
+    is_day = bool(hourly["is_day"][i])
+    kind, icon = falling["type"], ICONS[falling["type"]]
+    if precip == 0:
+        if clouds > 75:
+            kind, icon = "Cloudy", "☁️"
+        elif clouds > 25:
+            kind, icon = "Partly Cloudy", "⛅"
+        else:
+            kind, icon = "Clear", "☀️" if is_day else "🌙"
+
+    # For the chart: the measured points around this altitude, and the altitude itself.
+    chart = [p for p in profile if abs(p["z"] - elevation) > 5] + [{"z": elevation, "temp": temp, "type": "SFC"}]
+    chart = [{"z": round(p["z"]), "temp": round(p["temp"], 1), "z_rel": round(p["z"] - elevation), "type": p["type"]}
+             for p in sorted(chart, key=lambda p: p["z"]) if -2500 <= p["z"] - elevation <= 4000]
+
+    return {
+        "iso": hourly["time"][i],
+        "time": time.strftime("%H:%M"),
+        "day": "Today" if time.date() == today else "Tomorrow",
+        "is_day": is_day,
+        "temp": round(temp, 1),
+        "humidity": round(humidity),
+        "wet_bulb": round(wet_bulb, 1),
+        "precip": round(precip, 1),
+        "clouds": round(clouds),
+        "fl": round(freezing_level),
+        "snow_line": snow_line,
+        "icon": icon,
+        "type": kind,
+        "falling": falling["type"],
+        "areas": falling["areas"],
+        "viz": {"profile": chart, "elevation": round(elevation), "sfg": snow_line},
+    }
+
+
+@app.get("/api/places")
+def places_api():
+    query = request.args.get("q", "").strip()[:80]
+    response = jsonify(suggest_places(query) if len(query) >= 2 else [])
+    response.headers["Cache-Control"] = "public, max-age=86400"
+    return response
+
+
+@app.post("/api/predict")
 def predict_api():
-    data = request.json
-    if not data or "location" not in data:
-        return jsonify({"error": "Location query is required"}), 400
-    
-    location_query = data.get("location")
-    manual_elevation = data.get("elevation")
-    
-    if manual_elevation and manual_elevation != '':
-        try:
-            manual_elevation = float(manual_elevation)
-        except ValueError:
-            manual_elevation = None
-    else:
-        manual_elevation = None
+    data = request.get_json(silent=True)
+    query = str(data.get("location") or "").strip()[:120] if isinstance(data, dict) else ""
+    if not query:
+        return jsonify({"error": "Please enter a place."}), 400
 
-    # 1. Geocoding
-    location_data = get_location_data(location_query)
-    if not location_data:
-        return jsonify({"error": f"Could not find location '{location_query}'"}), 404
+    try:
+        wanted = parse_elevation(data.get("elevation"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "The altitude has to be between 0 and 4900 metres."}), 400
 
+    # A place chosen from the list comes with its position, so the right one of several is used.
+    try:
+        lat, lon = float(data["lat"]), float(data["lon"])
+        in_reach = 45.7 <= lat <= 47.9 and 5.8 <= lon <= 10.6
+    except (KeyError, TypeError, ValueError):
+        in_reach = False
+    location = {"name": query, "display_name": query, "lat": lat, "lon": lon} if in_reach else get_location_data(query)
+    if not location:
+        return jsonify({"error": f"No place called “{query}” found in Switzerland."}), 404
 
-    # 2. Weather
-    weather_data = get_weather_forecast(location_data['lat'], location_data['lon'])
-    if not weather_data:
-        return jsonify({"error": "Could not fetch weather data"}), 500
+    ground = get_elevation(location["lat"], location["lon"])
+    forecast = get_weather_forecast(location["lat"], location["lon"], ground)
+    if not forecast or not forecast.get("hourly", {}).get("time"):
+        return jsonify({"error": "The weather data is not available right now. Please try again in a moment."}), 502
+    if ground is None:
+        ground = forecast.get("elevation") or 0
+    elevation = wanted if wanted is not None else ground
 
-    # 3. Process Data & Apply Manual Elevation if needed
-    base_elevation = weather_data.get('elevation', 0)
-    display_elevation = manual_elevation if manual_elevation is not None else base_elevation
-
-    # 3. Process Data & Apply Manual Elevation logic handled dynamically in loop
-    base_elevation = weather_data.get('elevation', 0)
-    display_elevation = manual_elevation if manual_elevation is not None else base_elevation
-
-    # Hourly data processing
-    hourly = weather_data.get("hourly", {})
-    all_times = hourly.get("time", [])
-    
-    # Find start index for current hour in Zurich timezone
-    now_zurich = datetime.now(ZoneInfo("Europe/Zurich"))
-    current_hour_iso = now_zurich.strftime("%Y-%m-%dT%H:00")
-    start_index = 0
-    for idx, t in enumerate(all_times):
-        if t >= current_hour_iso:
-            start_index = idx
-            break
-            
-    # Slice next 24 hours
-    end_index = start_index + 24
-    
-    times = all_times[start_index:end_index]
-    temps = hourly.get("temperature_2m", [])[start_index:end_index]
-    rhs = hourly.get("relative_humidity_2m", [])[start_index:end_index]
-    precips = hourly.get("precipitation", [])[start_index:end_index]
-    freezing_levels = hourly.get("freezing_level_height", [])[start_index:end_index]
-    temps_850 = hourly.get("temperature_850hPa", [])[start_index:end_index]
-    cloud_covers = hourly.get("cloud_cover", [])[start_index:end_index]
-    is_day_list = hourly.get("is_day", [])[start_index:end_index]
-    pressures = hourly.get("surface_pressure", [])[start_index:end_index]
-
-    # Pre-extract multi-level profile data
-    p_levels = [1000, 975, 950, 925, 900, 875, 850, 825, 800, 775, 750, 700, 650, 600, 550, 500]
-    lvl_temps = {p: hourly.get(f"temperature_{p}hPa", [])[start_index:end_index] for p in p_levels}
-    lvl_heights = {p: hourly.get(f"geopotential_height_{p}hPa", [])[start_index:end_index] for p in p_levels}
-    lvl_rhs = {p: hourly.get(f"relative_humidity_{p}hPa", [])[start_index:end_index] for p in p_levels}
-
-    hourly_data = []
-    today_day = now_zurich.day
-    
-    for i, time_str in enumerate(times):
-        dt = datetime.fromisoformat(time_str)
-        temp = temps[i]
-        rh = rhs[i]
-        precip = precips[i]
-        fl = freezing_levels[i]
-        t850 = temps_850[i]
-        cloud_cover = cloud_covers[i] if i < len(cloud_covers) else 0
-        is_day = is_day_list[i] if i < len(is_day_list) else 1
-
-        pressure = pressures[i] if i < len(pressures) else 1013.25
-        
-        # Build Upper Air Profile (Pressure Levels)
-        upper_air_points = []
-        for p in p_levels:
-            z_h = lvl_heights[p][i]
-            if z_h is not None:
-                upper_air_points.append({
-                    "z": z_h, 
-                    "temp": lvl_temps[p][i], 
-                    "rh": lvl_rhs[p][i] if lvl_rhs.get(p) else 80, # Fallback RH
-                    "type": f"{p}hPa"
-                })
-        
-        # Sort by altitude
-        upper_profile = sorted(upper_air_points, key=lambda x: x['z'])
-
-        # Determine User Conditions (Temp/RH)
-        # If Manual Elevation: Interpolate from Upper Profile
-        # If Auto Elevation: Use Modeled Surface Data (temps[i], rhs[i])
-        
-        user_temp = temps[i]
-        user_rh = rhs[i]
-
-        if manual_elevation is not None:
-            # Interpolation Logic
-            # Find neighbors
-            p_below = None
-            p_above = None
-            
-            for p in upper_profile:
-                if p['z'] <= display_elevation:
-                    p_below = p
-                elif p['z'] > display_elevation:
-                    p_above = p
-                    break
-            
-            if p_below and p_above:
-                # Linear Interpolation
-                fraction = (display_elevation - p_below['z']) / (p_above['z'] - p_below['z'])
-                user_temp = p_below['temp'] + fraction * (p_above['temp'] - p_below['temp'])
-                user_rh = p_below['rh'] + fraction * (p_above['rh'] - p_below['rh'])
-            elif p_above and not p_below:
-                # We are below the lowest pressure level -> Extrapolate or use lowest
-                # Often standard lapse rate is safer for boundary layer below lowest data
-                # But here we just use the lowest point to avoid crazy extrapolation
-                user_temp = p_above['temp'] + (display_elevation - p_above['z']) * -0.0065
-                user_rh = p_above['rh']
-            elif p_below and not p_above:
-                # We are above the highest pressure level -> Extrapolate using standard atmosphere
-                user_temp = p_below['temp'] + (display_elevation - p_below['z']) * -0.0065
-                user_rh = p_below['rh']
-
-        # Construct Final Profile for Calculation
-        # Always inject the user "Surface" point
-        raw_points = [{"z": display_elevation, "temp": user_temp, "type": "SFC"}] + upper_air_points
-        
-        # Sort by altitude
-        profile = sorted(raw_points, key=lambda x: x['z'])
-        
-        # Deduplication (only if VERY close, e.g. < 5m) to avoid glitches
-        clean_profile = []
-        if profile:
-            clean_profile.append(profile[0])
-            for point in profile[1:]:
-                last = clean_profile[-1]
-                if (point['z'] - last['z'] > 5): 
-                    clean_profile.append(point)
-        
-        profile = clean_profile
-
-        # Override temp/rh variables for downstream use (precip calc, etc)
-        temp = user_temp
-        rh = user_rh
-
-        # Dynamic Freezing Level Calculation (Isotherm)
-        fl = SnowPredictor.calculate_freezing_level(profile, display_elevation)
-
-        precip_info = SnowPredictor.determine_precip_type(temp, rh, fl, display_elevation, t850, pressure, profile)
-        
-        # Icon & Type Logic
-        condition_icon = precip_info['icon']
-        weather_type = precip_info['type']
-        
-        if precip == 0:
-            if cloud_cover > 75:
-                condition_icon = "☁️"
-                weather_type = "Cloudy"
-            elif cloud_cover > 25:
-                condition_icon = "⛅"
-                weather_type = "Partly Cloudy"
-            else:
-                condition_icon = "☀️" if is_day else "🌙"
-                weather_type = "Clear"
-        
-        day_label = "Today" if dt.day == today_day else "Tomorrow"
-        
-        # Build Visualization Data (Backend Logic for Frontend)
-        viz_profile = []
-        for p in profile:
-            z_rel = int(p['z'] - display_elevation)
-            
-            # Filter for relevant range (Widened for dynamic frontend scaling)
-            # We keep a large buffer (-1000 to +4000) to ensure we catch high FLs/SFGs
-            if z_rel < -1000 or z_rel > 4000:
-                continue
-
-            sign = "+" if z_rel > 0 else ""
-            label = f"{int(p['z'])}m ({sign}{z_rel}m)"
-            if p.get('type') == 'SFC':
-                label = "Surface (0m)"
-            
-            viz_profile.append({
-                "z": p['z'],
-                "temp": p['temp'],
-                "z_rel": z_rel,
-                "label": label,
-                "type": p.get('type', '')
-            })
-
-        hourly_data.append({
-            "time": dt.strftime("%H:%M"),
-            "day": day_label,
-            "temp": temp,
-            "humidity": rh,
-            "wet_bulb": round(precip_info['wet_bulb'], 1),
-            "precip": precip if precip > 0 else 0,
-            "fl": int(fl),
-            "icon": condition_icon,
-            "type": weather_type,
-            "wb_class": "wb-freezing" if precip_info['wet_bulb'] < 0.5 else ("wb-cold" if precip_info['wet_bulb'] < 1.0 else "wb-warm"),
-            "profile": profile, 
-            "viz": { 
-                "profile": viz_profile,
-                "elevation": int(display_elevation), # User Elevation for ASL labels
-                "sfg": int(fl - 300) if fl else None # Snowfall Limit (approx 300m below FL)
-            }, 
-            "areas": precip_info.get('areas', {"pos": 0, "neg": 0})
-        })
+    hourly = forecast["hourly"]
+    now = datetime.now(ZURICH)
+    this_hour = now.strftime("%Y-%m-%dT%H:00")
+    start = next((i for i, time in enumerate(hourly["time"]) if time >= this_hour), 0)
+    hours = [build_hour(hourly, i, ground, elevation, now.date())
+             for i in range(start, min(start + HOURS, len(hourly["time"])))]
+    hours = [hour for hour in hours if hour]
+    if not hours:
+        return jsonify({"error": "The weather data is not available right now. Please try again in a moment."}), 502
 
     return jsonify({
-        "location": {
-            "display_name": location_data["display_name"],
-            "lat": location_data["lat"],
-            "lon": location_data["lon"]
-        },
-        "elevation": int(display_elevation),
-        "hourly_data": hourly_data
+        "location": location,
+        "ground": round(ground),
+        "elevation": round(elevation),
+        "hourly_data": hours,
     })
 
 

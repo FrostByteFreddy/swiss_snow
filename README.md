@@ -1,47 +1,37 @@
-# Swiss Snow Calculator
+# Swiss Snow
 
-A modern, high-fidelity snow forecast calculator tailored for Swiss peaks. Features a card-centric informational UI with real-time data integration.
+Will it snow at your altitude? A forecast for the next 24 hours for any place in Switzerland: yes or no, how much, and where the snow line runs. Live at <https://snow.burn.codes>.
 
-## 🚀 Quick Start
+## How it decides
 
-### 1. Backend (Flask)
-```bash
+1. The place comes from the official place directory of swisstopo, with OpenStreetMap (Nominatim) as fallback; its height from swisstopo's terrain model.
+2. Open-Meteo (ICON models) gives the values at the ground and at ten heights above it.
+3. For every hour the air above your altitude is checked with wet-bulb temperatures: how much warm air a flake falls through, and whether it freezes again below (Bourgouin's method). That gives snow, wet snow, sleet, rain, freezing rain or ice pellets.
+4. The snow line is the height where the same rule turns from snow to sleet, so the two never contradict each other.
+
+## Run it
+
+```sh
 cd backend
-python -m venv venv
-source venv/bin/activate  # Mac/Linux
-pip install -r requirements.txt
-python app.py
-```
-*Runs on `http://127.0.0.1:5001`*
+python -m venv .venv && . .venv/bin/activate
+pip install -r requirements.txt -r requirements-dev.txt
+python app.py            # http://127.0.0.1:5001
+python -m pytest
 
-### 2. Frontend (Vite + React)
-```bash
 cd frontend
 npm install
-npm run dev
+npm run dev              # http://localhost:5173, talks to the backend above
+npm run lint && npm run build
 ```
-*Runs on `http://localhost:5173` (or similar)*
 
-## 📂 Project Structure
-- **/backend**: Flask API handling geocoding and weather predictions.
-    - `app.py`: Main API entry point.
-    - `Dockerfile`: Production container config.
-    - `vercel.json`: Vercel serverless config.
-- **/frontend**: React application with Tailwind CSS.
-    - `src/App.jsx`: Main UI logic.
-    - `src/index.css`: Design tokens and glassmorphism styles.
+`VITE_API_BASE_URL` overrides which backend the frontend uses. Without it, builds use the live one.
 
-## 🌍 Deployment
+## API
 
-### Backend
-- **Vercel**: Connect the repo and point to the `/backend` directory.
-- **Render**: Use the provided `Dockerfile` for a containerized deployment.
+- `POST /api/predict` with `{"location": "Pilatus", "elevation": 2100}`; `elevation` is optional, `lat` and `lon` pin down one of several places with the same name.
+- `GET /api/places?q=pila` suggests places.
 
-### Frontend
-- **Cyon / Static Hosting**: Build with `npm run build` and upload the `dist` folder.
-- **Environment Variables**: Set `VITE_API_BASE_URL` to your production backend URL.
+## Deploy
 
-## 🛠 Tech Stack
-- **Backend**: Python, Flask, Open-Meteo API, Nominatim API.
-- **Frontend**: React, Lucide Icons, Tailwind CSS (@tailwindcss/oxide).
-- **Styling**: Modern Glassmorphism, Responsive Design.
+- Backend: Vercel, folder `backend`. Deploy it before the frontend.
+- Frontend: `./deploy.sh` builds it and uploads it to the web host.

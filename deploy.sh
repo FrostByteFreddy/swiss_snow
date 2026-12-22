@@ -1,4 +1,6 @@
 #!/bin/bash
+# Builds the frontend and uploads it. The backend is deployed separately (Vercel).
+cd "$(dirname "$0")" || exit 1
 
 # Configuration
 USER="cefikuqu"
@@ -22,7 +24,9 @@ fi
 echo "📤 Syncing dist/ folder to server..."
 # Using rsync to efficiently sync only changed files
 # --delete ensures old files are removed from server
-rsync -avz --delete dist/ $USER@$HOST:$REMOTE_DIR
+# Folders the host manages itself (certificates) stay.
+[ -f dist/index.html ] || { echo "❌ No dist/index.html, nothing uploaded."; exit 1; }
+rsync -avz --delete-after --exclude=".well-known/" --exclude="cgi-bin/" dist/ $USER@$HOST:$REMOTE_DIR
 
 if [ $? -eq 0 ]; then
     echo "✅ Deployment successful! Visit https://snow.burn.codes"
