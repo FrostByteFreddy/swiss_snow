@@ -9,6 +9,10 @@ export const LABELS = {
   'Ice Pellets': 'Ice pellets', Cloudy: 'Cloudy', 'Partly Cloudy': 'Partly cloudy', Clear: 'Clear',
 }
 
+// A search from the phone's position is stored as coordinates.
+export const isPosition = text => /^\s*-?\d+\.\d+\s*,\s*-?\d+\.\d+\s*$/.test(text)
+export const placeName = text => isPosition(text) ? 'Your position' : text
+
 const when = (hour, index) => index === 0 ? 'now' : `${hour.day === 'Tomorrow' ? 'tomorrow ' : ''}${hour.time}`
 const spread = (values) => {
   const [low, high] = [Math.min(...values), Math.max(...values)].map(value => Math.round(value / 50) * 50)

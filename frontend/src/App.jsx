@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Snowflake } from 'lucide-react'
 import { fetchForecast } from './api'
-import { answer, metres } from './forecast'
-import HourDetail from './components/HourDetail'
+import { answer, metres, placeName } from './forecast'
+import { HourFacts, HourHead } from './components/HourDetail'
 import SearchForm from './components/SearchForm'
 import SnowLineChart from './components/SnowLineChart'
 import WeatherBackground from './components/WeatherBackground'
@@ -67,7 +67,7 @@ export default function App () {
   const busy = Boolean(search.location) && !current
 
   useEffect(() => {
-    document.title = forecast ? `${search.location}, ${metres(forecast.elevation)}: will it snow? | Swiss Snow` : TITLE
+    document.title = forecast ? `${placeName(search.location)}, ${metres(forecast.elevation)}: will it snow? | Swiss Snow` : TITLE
   }, [forecast, search])
 
   const go = useCallback((next) => {
@@ -81,6 +81,7 @@ export default function App () {
     setAttempt(count => count + 1)
   }, [])
 
+  const step = by => setSelected(at => Math.min(forecast.hours.length - 1, Math.max(0, at + by)))
   const verdict = useMemo(() => forecast && answer(forecast.hours, forecast.elevation), [forecast])
 
   return (
@@ -96,13 +97,14 @@ export default function App () {
           {forecast ? (
             <div className="result">
               <section className="answer">
-                <p className="answer__place">{search.location}, {metres(forecast.elevation)}</p>
+                <p className="answer__place">{placeName(search.location)}, {metres(forecast.elevation)}</p>
                 <h1>{verdict.title}</h1>
                 <p className="answer__detail">{verdict.detail}</p>
                 {verdict.warning && <p className="answer__warning">{verdict.warning}</p>}
-                <SnowLineChart hours={forecast.hours} elevation={forecast.elevation} selected={selected} onSelect={setSelected} />
               </section>
-              <HourDetail hours={forecast.hours} elevation={forecast.elevation} selected={selected} onSelect={setSelected} />
+              <HourHead hours={forecast.hours} selected={selected} go={step} />
+              <SnowLineChart hours={forecast.hours} elevation={forecast.elevation} selected={selected} onSelect={setSelected} />
+              <HourFacts hour={forecast.hours[selected]} elevation={forecast.elevation} go={step} />
             </div>
           ) : (
             <div className="home">
@@ -117,7 +119,7 @@ export default function App () {
                     {history.map(entry => (
                       <li key={`${entry.location}-${entry.elevation}`}>
                         <button type="button" onClick={() => go({ location: entry.location, elevation: entry.elevation || '', lat: entry.lat || '', lon: entry.lon || '' })}>
-                          <span>{entry.location}</span>{entry.elevation && <small>{metres(entry.elevation)}</small>}
+                          <span>{placeName(entry.location)}</span>{entry.elevation && <small>{metres(entry.elevation)}</small>}
                         </button>
                       </li>
                     ))}

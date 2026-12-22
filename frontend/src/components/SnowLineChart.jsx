@@ -1,12 +1,12 @@
 import { useWidth } from '../useWidth'
 import { LABELS, metres } from '../forecast'
 
-const HEIGHT = 300
+const HEIGHT = 280
 const LEFT = 52
 const RIGHT = 18
 const TOP = 16
-const PLOT = 200      // height of the altitude part
-const RAIN_TOP = 232  // the precipitation bars sit underneath it
+const PLOT = 180      // height of the altitude part
+const RAIN_TOP = 212  // the precipitation bars sit underneath it
 const RAIN = 38
 
 const COLOURS = { Snow: '#e0f2fe', 'Wet Snow': '#bae6fd', Mix: '#7dd3fc', Rain: '#3b82f6', 'Freezing Rain': '#fb7185', 'Ice Pellets': '#fda4af' }
@@ -40,7 +40,7 @@ export default function SnowLineChart ({ hours, elevation, selected, onSelect })
   const labelLeft = x(selected) > width * 0.6
 
   return (
-    <div className="chart" ref={ref}>
+    <div className="chart chart--snow" ref={ref}>
       <input
         className="chart__range" type="range" min="0" max={last} value={selected}
         aria-label="Hour" aria-valuetext={`${hour.day} ${hour.time}: ${LABELS[hour.type]}, snow line at ${metres(hour.snowLine)}`}
@@ -84,7 +84,7 @@ export default function SnowLineChart ({ hours, elevation, selected, onSelect })
         ))}
 
         <line x1={x(selected)} x2={x(selected)} y1={TOP} y2={RAIN_TOP + RAIN} stroke="#fff" strokeOpacity="0.55" />
-        <circle cx={x(selected)} cy={y(hour.snowLine)} r="5" fill="#fff" stroke="#0369a1" strokeWidth="2" />
+        <circle cx={x(selected)} cy={y(hour.snowLine)} r="6" fill="#fff" stroke="#0369a1" strokeWidth="2" />
         <text x={x(selected) + (labelLeft ? -10 : 10)} y={Math.max(TOP + 12, y(hour.snowLine) - 11)} textAnchor={labelLeft ? 'end' : 'start'} className="value">{metres(hour.snowLine)}</text>
       </svg>
       <ul className="legend">

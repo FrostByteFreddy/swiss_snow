@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
-import { ArrowRight, MapPin, Mountain } from 'lucide-react'
+import { ArrowRight, LocateFixed, MapPin, Mountain } from 'lucide-react'
 import { fetchPlaces } from '../api'
 
 /** Place and altitude. While typing, the official place directory suggests what could be meant. */
@@ -12,7 +12,20 @@ export default function SearchForm ({ initial, onSearch, busy }) {
   const [active, setActive] = useState(-1)
   const typed = useRef(false)
   const altitude = useRef(null)
+  const form = useRef(null)
   const id = useId()
+  const [locating, setLocating] = useState('')
+
+  function locate () {
+    setLocating('Finding your position…')
+    navigator.geolocation.getCurrentPosition(({ coords }) => {
+      setLocating('')
+      // Three decimals are about 100 m: enough for the weather, and no exact address.
+      onSearch({ location: `${coords.latitude.toFixed(3)}, ${coords.longitude.toFixed(3)}`, elevation: '' })
+    }, (error) => {
+      setLocating(error.code === 1 ? 'Your browser does not share the position with this page. Type a place instead.' : 'Your position could not be found. Type a place instead.')
+    }, { timeout: 12000, maximumAge: 300000 })
+  }
 
   useEffect(() => {
     if (!typed.current || place.trim().length < 2) return
@@ -48,7 +61,7 @@ export default function SearchForm ({ initial, onSearch, busy }) {
   }
 
   return (
-    <form className="search" onSubmit={(event) => { event.preventDefault(); setOpen(false); typed.current = false; onSearch({ location: place.trim(), elevation, ...chosen }) }}>
+    <form ref={form} className="search" onSubmit={(event) => { event.preventDefault(); setOpen(false); typed.current = false; onSearch({ location: place.trim(), elevation, ...chosen }) }}>
       <div className="field field--place">
         <label htmlFor={`${id}-place`}>Place</label>
         <div className="field__box">
@@ -57,7 +70,10 @@ export default function SearchForm ({ initial, onSearch, busy }) {
             id={`${id}-place`} type="text" value={place} placeholder="Summit, village or postcode" required autoComplete="off" spellCheck="false" enterKeyHint="search"
             role="combobox" aria-expanded={shown} aria-controls={`${id}-list`} aria-autocomplete="list" aria-activedescendant={shown && active >= 0 ? `${id}-${active}` : undefined}
             onChange={(event) => { typed.current = true; setPlace(event.target.value); setChosen(null) }}
-            onKeyDown={onKeyDown} onBlur={() => setOpen(false)}
+            onKeyDown={onKeyDown} onFocus={() => {
+              // With the phone's keyboard open there is room for the suggestions only from the top.
+              if (window.matchMedia('(max-width: 560px)').matches) form.current.scrollIntoView({ block: 'start', behavior: 'smooth' })
+            }} onBlur={() => setOpen(false)}
           />
         </div>
         <ul id={`${id}-list`} role="listbox" aria-label="Places" className="suggestions" hidden={!shown}>
@@ -79,7 +95,11 @@ export default function SearchForm ({ initial, onSearch, busy }) {
           <span className="field__unit" aria-hidden="true">m</span>
         </div>
       </div>
+      <div className="search__go">
       <button type="submit" className="button" disabled={busy}>{busy ? 'Looking up…' : 'Will it snow?'} {!busy && <ArrowRight size={18} aria-hidden="true" />}</button>
+      {'geolocation' in navigator && <button type="button" className="button button--quiet" onClick={locate} disabled={busy}><LocateFixed size={18} aria-hidden="true" /> Use my position</button>}
+      </div>
+      {locating && <p className="search__note" role="status">{locating}</p>}
     </form>
   )
 }

@@ -14,7 +14,7 @@ const KINDS = {
 
 const Particles = memo(function Particles ({ type, amount }) {
   const kind = KINDS[type]
-  const [particles] = useState(() => random(kind.count, () => ({
+  const [particles] = useState(() => random(Math.round(kind.count * (window.innerWidth < 600 ? 0.6 : 1)), () => ({
     left: `${between(-2, 100)}%`,
     '--size': `${between(...kind.size)}px`,
     animationDuration: `${between(...kind.seconds)}s`,
@@ -22,7 +22,7 @@ const Particles = memo(function Particles ({ type, amount }) {
     animationDelay: `-${between(0, 11)}s`,
     opacity: between(0.35, 0.9),
   })))
-  return <div className="sky__layer">{particles.slice(0, Math.ceil(kind.count * amount)).map((style, i) => <i key={i} className={kind.className} style={style} />)}</div>
+  return <div className="sky__layer">{particles.slice(0, Math.ceil(particles.length * amount)).map((style, i) => <i key={i} className={kind.className} style={style} />)}</div>
 })
 
 /** The sky behind the page: day or night, clouds, stars, and whatever falls in the chosen hour. */
